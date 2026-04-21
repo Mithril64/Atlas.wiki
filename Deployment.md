@@ -1,176 +1,118 @@
-# Atlas Deployment
+# Deployment
+
+## Prerequisites
+
+- [Rust](https://rustup.rs/) (stable)
+- [Typst](https://typst.app/) CLI (`typst compile` must be on `$PATH`)
+- `make`
+- Python 3 (for `make serve` — uses `python3 -m http.server`)
+
+---
 
 ## Local Development
 
-### Prerequisites
-
-- **Rust** (stable): [rustup.rs](https://rustup.rs/)
-- **Typst CLI** in `$PATH`: [github.com/typst/typst/releases](https://github.com/typst/typst/releases)
-- **Git** configured with push access to the repository
-
-### Build & run
+**1. Create `compiler/.env`:**
 
 ```bash
-make compile   # compile all .typ files → graph.json + SVG/PDF
-make server    # start the API on http://127.0.0.1:3000
-make serve     # serve public/ on http://localhost:8000  (separate terminal)
+GITHUB_CLIENT_ID=your_local_oauth_app_client_id
+GITHUB_CLIENT_SECRET=your_local_oauth_app_client_secret
+GITHUB_TOKEN=ghp_your_personal_access_token
+GITHUB_WEBHOOK_SECRET=any_secret_string
+ATLAS_ENABLE_DEV_WEBHOOK_REPLAY=false
 ```
 
-Or for a first-time full setup:
+Create a GitHub OAuth App at [github.com/settings/developers](https://github.com/settings/developers) with callback URL `http://127.0.0.1:3000/api/auth/callback`.
+
+**2. Run the stack:**
 
 ```bash
-make full      # build → compile → server (also runs quickstart.sh full)
+make compile      # parse math/ → graph.json + SVG/PDF
+make server       # API on 127.0.0.1:3000
+make serve        # frontend on localhost:8000 (separate terminal)
 ```
 
-### Environment variables
+Or for a combined watch loop: `make dev` (recompiles on `math/` changes, serves frontend).
 
-Create `compiler/.env` from the example:
-
-```bash
-cp compiler/.env.example compiler/.env
-# then edit with your values
-```
-
-```bash
-# GitHub OAuth App — "Atlas Dev"
-# Register at https://github.com/settings/developers
-# Callback URL: http://127.0.0.1:3000/api/auth/callback
-GITHUB_CLIENT_ID=your_client_id
-GITHUB_CLIENT_SECRET=your_client_secret
-
-# Fallback server-side token (used when no user OAuth token is provided)
-# Required scope: repo
-# GITHUB_TOKEN=ghp_...
-
-# Webhook signing secret (GitHub Webhooks -> Secret)
-# GITHUB_WEBHOOK_SECRET=...
-
-# Optional local helper for replaying webhook payloads
-# ATLAS_ENABLE_DEV_WEBHOOK_REPLAY=false
-```
-
-### Webhook setup (required for accurate profile metrics)
-
-Configure a GitHub webhook for your repository:
-
-- **Payload URL**: `http://127.0.0.1:3000/api/github/webhook` (or your public URL in tunnel/prod)
-- **Content type**: `application/json`
-- **Secret**: same value as `GITHUB_WEBHOOK_SECRET`
-- **Events**:
-    - Pull requests
-    - Pull request reviews
-
-This drives profile counters and heatmap data:
-
-- commits count only when PRs are merged into `main`
-- reviews count on `pull_request_review.submitted`
-
-### Local webhook replay (optional)
-
-For local testing without GitHub delivery:
-
-- set `ATLAS_ENABLE_DEV_WEBHOOK_REPLAY=true`
-- POST a webhook-shaped payload to `/api/dev/replay-webhook`
-- include `X-GitHub-Event` header (`pull_request` or `pull_request_review`)
-
-The server auto-loads `.env` on startup via `dotenv`. No need to `export` manually.
-
-### Running Tests
-
-```bash
-make test
-# or: cd compiler && cargo test
-```
-
-30 integration tests across 4 files in `compiler/tests/`:
-
-| File | Coverage |
-|------|----------|
-| `ingest_submission.rs` | Node type variants |
-| `deps_and_tags.rs` | Dep/tag parsing, quoting, normalisation |
-| `body_and_output.rs` | Body extraction, output structure |
-| `errors.rs` | Missing fields, invalid input |
+**Skipping GitHub credentials:** tag your test submissions `// tags: [demo]` — the server accepts them without attempting any Git or GitHub API calls.
 
 ---
 
-## Public Tunnel (for sharing with testers)
+## Public Tunnel (ngrok)
 
-Uses **ngrok** with a free static domain (URL never changes).
+Useful for testing OAuth and webhooks without a VPS.
 
-### One-time setup
+**1. Set up ngrok:**
+- Create a free account at [ngrok.com](https://ngrok.com)
+- `ngrok config add-authtoken <your-token>`
+- Note your free static domain (e.g. `your-name.ngrok-free.app`)
 
-```bash
-# 1. Install ngrok & authenticate
-ngrok config add-authtoken <your-token>
-
-# 2. Add to compiler/.env.public
-NGROK_DOMAIN=your-name.ngrok-free.dev
-GITHUB_CLIENT_ID=<Atlas OAuth App client ID>
-GITHUB_CLIENT_SECRET=<Atlas OAuth App client secret>
-GITHUB_REDIRECT_URL=https://your-name.ngrok-free.dev/api/auth/callback
-
-# 3. Set ATLAS_API_URL in public/js/config.js
-window.ATLAS_API_URL = 'https://your-name.ngrok-free.dev';
-
-# 4. Update GitHub "Atlas" OAuth App callback URL to the ngrok domain
-```
-
-You need **two separate GitHub OAuth Apps**:
-- **Atlas Dev** — callback `http://127.0.0.1:3000/api/auth/callback` → credentials in `.env`
-- **Atlas** — callback `https://your-name.ngrok-free.dev/api/auth/callback` → credentials in `.env.public`
-
-### Running publicly
+**2. Create `compiler/.env.public`** with the same fields as `.env`, plus:
 
 ```bash
-# Terminal 1
-make server-public   # API on 0.0.0.0:3000, loads .env.public automatically
-
-# Terminal 2
-make serve-public    # frontend on 0.0.0.0:8000
-
-# Terminal 3
-make tunnel          # starts ngrok with your persistent static domain
+NGROK_DOMAIN=your-name.ngrok-free.app
+GITHUB_REDIRECT_URL=https://your-name.ngrok-free.app/api/auth/callback
 ```
+
+Create a second GitHub OAuth App with callback URL `https://your-name.ngrok-free.app/api/auth/callback`.
+
+**3. Run:**
+
+```bash
+make server-public   # API on 0.0.0.0:3000 with .env.public
+make serve-public    # frontend on 0.0.0.0:8000 with API URL injected
+make tunnel          # ngrok tunnel → your-name.ngrok-free.app
+```
+
+For a throwaway tunnel without an account: `make tunnel-quick` (uses cloudflared; URL changes every restart).
 
 ---
 
-## Production
+## Production (VPS)
 
-The server is a single Axum binary. A minimal systemd unit:
+The production stack runs the Axum server behind a reverse proxy (Cloudflare/Nginx) and serves the frontend via GitHub Pages.
 
-```ini
-[Unit]
-Description=Atlas API Server
-After=network.target
+**Frontend (GitHub Pages):**  
+Served from the `public/` directory. `public/CNAME` contains `atlasmath.org`. `make serve` is not used in production — GitHub Pages serves the static files directly.
 
-[Service]
-User=atlas
-WorkingDirectory=/home/atlas/Atlas/compiler
-ExecStart=/home/atlas/Atlas/compiler/target/release/math-graph-compiler server
-EnvironmentFile=/home/atlas/Atlas/compiler/.env
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
+`public/js/config.js` must contain:
+```js
+window.ATLAS_API_URL = 'https://api.atlasmath.org';
 ```
 
-Serve the `public/` directory with Nginx. Proxy `/api/` to `127.0.0.1:3000`:
+**Backend (VPS):**  
+Run with `make server-prod`, which binds to `127.0.0.1:3000` and loads `compiler/.env.public`. The reverse proxy forwards `api.atlasmath.org` to port 3000.
 
-```nginx
-location /api/ {
-    proxy_pass http://127.0.0.1:3000;
-}
+### Environment
 
-location / {
-    root /home/atlas/Atlas/public;
-    try_files $uri $uri/ /index.html;
-}
-```
-
-### Regenerating the graph after merged submissions
+On the VPS, set up `compiler/.env.public`:
 
 ```bash
-make compile
+GITHUB_CLIENT_ID=...          # production OAuth App credentials
+GITHUB_CLIENT_SECRET=...
+GITHUB_TOKEN=ghp_...
+GITHUB_REDIRECT_URL=https://api.atlasmath.org/api/auth/callback
+GITHUB_WEBHOOK_SECRET=...
+ATLAS_LINK_BASE=https://atlasmath.org
 ```
 
-Submission branches are cleaned up automatically by the GitHub Actions workflow in `.github/workflows/cleanup-branches.yml` — any branch named `submission-*` is deleted when its PR is merged or closed.
+### CI/CD
+
+| Workflow | Trigger | Action |
+|----------|---------|--------|
+| `deploy-pages.yml` | Push to `main` | Deploys `public/` to GitHub Pages |
+| `deploy-backend.yml` | Push to `main` (compiler or math changes) | SSH into VPS, runs `scripts/deploy_backend.sh` |
+| `cleanup-branches.yml` | PR closed or merged | Deletes the `submission-*` branch |
+| `sync-wiki.yml` | Push to `main` (`.github/wiki/` changes) | Syncs `.github/wiki/` to the GitHub wiki |
+
+### GitHub Webhook
+
+In the repository settings, add a webhook:
+
+- **Payload URL:** `https://api.atlasmath.org/api/github/webhook`
+- **Content type:** `application/json`
+- **Secret:** must match `GITHUB_WEBHOOK_SECRET` in `.env.public`
+- **Events:** `Pull requests`, `Pull request reviews`
+
+### Replaying webhooks locally
+
+Set `ATLAS_ENABLE_DEV_WEBHOOK_REPLAY=true` in `.env`, then POST a GitHub webhook payload to `http://127.0.0.1:3000/api/dev/replay-webhook` with the `X-GitHub-Event` header set to `pull_request` or `pull_request_review`.
